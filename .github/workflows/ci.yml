@@ -73,6 +73,16 @@ jobs:
           check-latest: true
           cache: true
 
+      - name: Check generated code
+        run: |
+          make go.generate
+          changes=$(git status --porcelain --untracked-files=all)
+          if [ -n "$changes" ]; then
+            echo 'Generated files are stale. Run make go.generate and commit the results.'
+            printf '%s\n' "$changes"
+            exit 1
+          fi
+
       - name: test with coverage
         run: make test.coverage
 

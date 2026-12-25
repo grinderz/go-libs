@@ -133,7 +133,7 @@ clean: ## Cleanup
 .PHONY: lint.shellcheck
 lint.shellcheck: ## Run shellcheck
 	find . -type d \( $(COMMON_SHELLCHECK_DIR_EXCLUDE) \) -prune \
-		-o -type f -name '*.sh' -exec shellcheck --format=gcc -s bash {} +
+		-o -type f -name '*.sh' -exec shellcheck --format=gcc {} +
 
 .PHONY: lint.pre-commit
 lint.pre-commit: ## Run pre-commit
@@ -202,8 +202,12 @@ lint: lint.golangci lint.shellcheck lint.gitattributes lint.pre-commit ## Run al
 ##@ Go Test
 
 
+.PHONY: test.checks
+test.checks: ## Test the Git attribute and coverage checks
+	scripts/test-checks.sh
+
 .PHONY: test
-test: ## Run tests
+test: test.checks ## Run tests
 	$(GO_TEST_CMD) -v -race $(GO_TEST_TAGS_FLAG) $(ARGS) $(GO_MOD_ID)/...
 
 # runs every test N times in one process and in a shuffled order: state that

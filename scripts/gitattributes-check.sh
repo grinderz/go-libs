@@ -223,7 +223,11 @@ verify_system() {
 
 # Verify gitattributes
 verify_gitattributes() {
-    _missing_attributes=$(git "--git-dir=$GIT_DIR" ls-files | git "--git-dir=$GIT_DIR" check-attr --all --stdin | grep 'text: auto' || printf '\n')
+    # Keep both Git statuses visible even in sh without pipefail. Git quotes
+    # unusual names for check-attr --stdin and accepts an empty list.
+    _files=$(git "--git-dir=$GIT_DIR" ls-files)
+    _attributes=$(printf '%s' "$_files" | git "--git-dir=$GIT_DIR" check-attr --stdin text)
+    _missing_attributes=$(printf '%s\n' "$_attributes" | sed -n '/: text: auto$/p')
 
     if [ -n "$_missing_attributes" ]; then
         ERROR ".gitattributes rule missing for the following files:\n$_missing_attributes"
