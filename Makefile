@@ -25,10 +25,9 @@ COMMON_PRE_COMMIT_CFG ?= .pre-commit-config.yaml
 # architecture fails those alone instead of every make run
 COMMON_ARCH = $(shell scripts/architecture-detection.sh)
 
-# make target inside a toolchain image with the sources bind mounted. The
-# container is root, whatever it wrote into the tree is chowned back on exit
+# Mount sources read-only. Only the coverage target writes host files.
 COMMON_DOCKER_APP_DIR ?= /app
-COMMON_DOCKER_CHOWN_CMD ?= find $(COMMON_DOCKER_APP_DIR) -xdev ! -user $(shell id -u) -exec chown -h $(shell id -u):$(shell id -g) {} + 2>/dev/null
+COMMON_DOCKER_CHOWN_CMD ?= chown -h $(shell id -u):$(shell id -g) /out/coverage.out.tmp /out/coverage.out /out/coverage.html 2>/dev/null
 
 # $(1): image, $(2): docker run args, $(3): command before make, $(4): target.
 # Make variables like ARGS pass as env through -e in $(2), a command line
@@ -40,13 +39,14 @@ COMMON_DOCKER_CHOWN_CMD ?= find $(COMMON_DOCKER_APP_DIR) -xdev ! -user $(shell i
 define common-docker-run
 	docker run -t --rm --init --platform linux/$(COMMON_ARCH) \
 		$(2) \
-		-v "$$(pwd)":$(COMMON_DOCKER_APP_DIR) \
+		-v "$$(pwd)":$(COMMON_DOCKER_APP_DIR):ro \
+		$(if $(filter test.coverage,$(4)),-v "$(abspath $(COMMON_ARTIFACTS_DIR)):/out") \
 		-w $(COMMON_DOCKER_APP_DIR) \
 		$(1) \
 		sh -c 'trap "$(COMMON_DOCKER_CHOWN_CMD) || :" EXIT; \
 			$(3) || exit; \
 			trap "kill -s INT -- -1" INT; trap "kill -s TERM -- -1" TERM; \
-			make $(4) & wait $$!; st=$$?; wait; exit $$st'
+			make $(4) COMMON_ARTIFACTS_DIR=/out & wait $$!; st=$$?; wait; exit $$st'
 endef
 
 # golanglint
@@ -90,6 +90,8 @@ GO_DOCKER_MOD_CACHE_VOLUME ?= go-libs-go-mod-cache
 GO_DOCKER_BUILD_CACHE_VOLUME ?= go-libs-go-build-cache
 GO_DOCKER_RUN_ARGS ?= \
 	-e ARGS -e GO_TEST_TAGS \
+	-e GO_TEST_REPEAT_COUNT -e GO_TEST_SHUFFLE \
+	-e GO_TEST_COVERAGE_THRESHOLD -e GO_TEST_COVERAGE_EXCLUDE \
 	-v $(GO_DOCKER_MOD_CACHE_VOLUME):/go/pkg/mod \
 	-v $(GO_DOCKER_BUILD_CACHE_VOLUME):/root/.cache/go-build
 
@@ -204,7 +206,7 @@ lint: lint.golangci lint.shellcheck lint.gitattributes lint.pre-commit ## Run al
 
 .PHONY: test.checks
 test.checks: ## Test the Git attribute and coverage checks
-	scripts/test-checks.sh
+	scripts/test-checks.sh "$(MAKE_COMMAND)"
 
 .PHONY: test
 test: test.checks ## Run tests
@@ -215,19 +217,26 @@ test: test.checks ## Run tests
 # only shows up on the second pass, and order dependence only in a different
 # order, both stay invisible to a plain make test
 .PHONY: test.repeat
-test.repeat: override ARGS := -count=$(GO_TEST_REPEAT_COUNT) -shuffle=$(GO_TEST_SHUFFLE) $(ARGS)
-test.repeat: test ## Run tests GO_TEST_REPEAT_COUNT times in one process, shuffled
+# Each suite has its own recipe so a combined invocation runs both.
+test.repeat: test.checks ## Run tests GO_TEST_REPEAT_COUNT times in one process, shuffled
+	$(GO_TEST_CMD) -v -race -count=$(GO_TEST_REPEAT_COUNT) -shuffle=$(GO_TEST_SHUFFLE) $(GO_TEST_TAGS_FLAG) $(ARGS) $(GO_MOD_ID)/...
 
-# override: a command line GO_TEST_TAGS= or ARGS= extends these instead of
-# replacing them, otherwise the coverage tag or the coverprofile flag is lost
 .PHONY: test.coverage
+# Keep the coverage tag when callers supply GO_TEST_TAGS on the command line.
 test.coverage: override GO_TEST_TAGS := coverage $(GO_TEST_TAGS)
-test.coverage: override ARGS := -coverpkg=$(GO_MOD_ID)/... -covermode=atomic -coverprofile=$(COMMON_ARTIFACTS_DIR)/coverage.out.tmp $(ARGS)
-test.coverage: $(COMMON_ARTIFACTS_DIR) test ## Run tests with coverage report
+test.coverage: test.checks | $(COMMON_ARTIFACTS_DIR) ## Run tests with coverage and check GO_TEST_COVERAGE_THRESHOLD
+	# ARGS can redirect -coverprofile. Never check a previous run.
+	rm -f -- "$(COMMON_ARTIFACTS_DIR)/coverage.out.tmp"
+	$(GO_TEST_CMD) -v -race $(GO_TEST_TAGS_FLAG) -coverpkg=$(GO_MOD_ID)/... \
+		-covermode=atomic -coverprofile=$(COMMON_ARTIFACTS_DIR)/coverage.out.tmp $(ARGS) $(GO_MOD_ID)/...
+	if [[ ! -s "$(COMMON_ARTIFACTS_DIR)/coverage.out.tmp" ]]; then
+		echo "Missing coverage profile $(COMMON_ARTIFACTS_DIR)/coverage.out.tmp (check ARGS)" >&2
+		exit 1
+	fi
 	grep -vE "$(GO_TEST_COVERAGE_EXCLUDE)" $(COMMON_ARTIFACTS_DIR)/coverage.out.tmp >| $(COMMON_ARTIFACTS_DIR)/coverage.out
 	go tool cover -html=$(COMMON_ARTIFACTS_DIR)/coverage.out -o $(COMMON_ARTIFACTS_DIR)/coverage.html
 	go tool cover -func=$(COMMON_ARTIFACTS_DIR)/coverage.out
-	./scripts/check-coverage.sh $(COMMON_ARTIFACTS_DIR)/coverage.out $(GO_TEST_COVERAGE_THRESHOLD)
+	./scripts/check-coverage.sh $(COMMON_ARTIFACTS_DIR)/coverage.out "$(GO_TEST_COVERAGE_THRESHOLD)"
 
 define go-docker-run
 	$(call common-docker-run,$(GO_DOCKER_IMAGE),$(GO_DOCKER_RUN_ARGS),$(GO_DOCKER_SETUP_CMD),$(1))
@@ -236,6 +245,8 @@ endef
 .PHONY: test.docker
 test.docker: ## Run tests in the debian golang image, ARGS= passes go test args
 	$(call go-docker-run,test)
+
+test.docker.coverage: | $(COMMON_ARTIFACTS_DIR)
 
 test.docker.%: ## Run make test.$* in the debian golang image, e.g. test.docker.coverage
 	$(call go-docker-run,test.$*)
