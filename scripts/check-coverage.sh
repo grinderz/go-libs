@@ -14,6 +14,8 @@ PROFILE=${1:-}
 THRESHOLD=${2:-}
 [ -z "${THRESHOLD}" ] && exit_error "coverage threshold is not set"
 
+[ "$#" -eq 2 ] || exit_error "expected a profile and a single coverage threshold"
+
 export LC_ALL=C
 [[ $THRESHOLD =~ ^[0-9]+([.][0-9]+)?$ ]] || exit_error "invalid coverage threshold: $THRESHOLD"
 
